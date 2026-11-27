@@ -53,7 +53,7 @@
             <input 
               v-model="newPassword" 
               type="password" 
-              placeholder="Nowe hasło (min. 6 znaków)" 
+              placeholder="Nowe hasło (min. 8 znaków)" 
               class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-sm font-medium text-slate-700"
             />
             <input 
@@ -223,8 +223,8 @@ async function handleUpdateEmail() {
 
 async function handleUpdatePassword() {
   if (!newPassword.value) return
-  if (newPassword.value.length < 6) {
-    statusMessage.value = 'Hasło musi mieć co najmniej 6 znaków.'
+  if (newPassword.value.length < 8) {
+    statusMessage.value = 'Hasło musi mieć co najmniej 8 znaków.'
     return
   }
   if (newPassword.value !== confirmPassword.value) {

@@ -153,7 +153,7 @@
                 </div>
               </div>
 
-              <!-- Komunikat walidacji pod formularzem (zamiast okna alert) -->
+              <!-- Komunikat walidacji pod formularzem -->
               <div v-if="validationError" class="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs font-bold text-amber-800 flex items-center gap-2">
                 <AlertCircle :size="16" class="text-amber-600 flex-shrink-0" />
                 <span>{{ validationError }}</span>
@@ -206,19 +206,6 @@
 
     </main>
 
-    <!-- Nowoczesny Komunikat Toast (zamiast alert) -->
-    <Transition name="toast">
-      <div 
-        v-if="toast.visible" 
-        :class="toast.type === 'error' ? 'bg-red-900/90 text-white' : 'bg-slate-900/95 text-white'" 
-        class="fixed bottom-6 right-6 z-50 px-5 py-3.5 rounded-2xl shadow-2xl backdrop-blur-md flex items-center gap-3 border border-white/10 text-sm font-bold"
-      >
-        <CheckCircle2 v-if="toast.type === 'success'" :size="18" class="text-green-400" />
-        <AlertCircle v-else :size="18" class="text-red-400" />
-        <span>{{ toast.message }}</span>
-      </div>
-    </Transition>
-
     <!-- Modal Uzupełniania Profilu -->
     <ProfileSetupModal 
       v-if="showProfileForm && currentUserId" 
@@ -241,18 +228,18 @@
         v-show="showChat" 
         :userId="currentUserId" 
         :initial-conversations="conversationsList"
-        ref="chatWindowRef" 
         @close="showChat = false"
         @messages-read="handleMessagesRead"
+        @conversation-created="loadConversations(currentUserId)"
       />
     </ClientOnly>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Camera, ZoomIn, Ban, CalendarX, Calendar, CalendarCheck, Phone, ChevronRight, AlertCircle, CheckCircle2 } from 'lucide-vue-next'
+import { ArrowLeft, Camera, ZoomIn, Ban, CalendarX, Calendar, CalendarCheck, Phone, ChevronRight, AlertCircle } from 'lucide-vue-next'
 import { useItems } from '@/composables/useItems'
 import { useRentals } from '@/composables/useRentals'
 import { useChat } from '@/composables/useChat'
@@ -263,7 +250,7 @@ const client = useSupabaseClient()
 
 const { fetchItemSingle, getImageUrl } = useItems()
 const { acceptedRanges, fetchAcceptedRanges, requestRental } = useRentals()
-const { showChat, conversationsList, loadConversations, handleMessagesRead } = useChat()
+const { showChat, conversationsList, loadConversations, findOrCreateConversation, handleMessagesRead } = useChat()
 
 const item = ref(null)
 const loading = ref(true)
@@ -272,20 +259,9 @@ const zoomedImage = ref(null)
 const currentUserId = ref(null)
 const userEmail = ref('')
 const isLoggedIn = ref(false)
-const chatWindowRef = ref(null)
 
 // Komunikat błędu pod polami formularza
 const validationError = ref('')
-
-// Nowoczesny system Toast powiadomień
-const toast = ref({ visible: false, message: '', type: 'success' })
-
-function showToast(message, type = 'success') {
-  toast.value = { visible: true, message, type }
-  setTimeout(() => {
-    toast.value.visible = false
-  }, 4000)
-}
 
 // Stany dla modalu uzupełniania profilu
 const showProfileForm = ref(false)
@@ -341,7 +317,7 @@ async function checkProfileAndProceed(actionType) {
   validationError.value = ''
 
   if (!currentUserId.value) {
-    showToast("Musisz się zalogować, aby wykonać tę akcję.", "error")
+    alert("Musisz się zalogować, aby wykonać tę akcję.")
     return
   }
 
@@ -393,34 +369,19 @@ async function handleRequestRental() {
 
   try {
     await requestRental(item.value.id, currentUserId.value, startDate.value, endDate.value)
-    showToast("Wysłano prośbę o rezerwację!")
+    alert("Wysłano prośbę o rezerwację!")
     startDate.value = ''
     endDate.value = ''
     await fetchAcceptedRanges(item.value.id)
   } catch (err) {
-    showToast("Błąd wysyłania prośby: " + err.message, "error")
+    validationError.value = "Błąd wysyłania prośby: " + err.message
   } finally {
     isSubmitting.value = false
   }
 }
 
-const openChat = () => {
+const openChat = async () => {
   showChat.value = true
-  nextTick(() => {
-    chatWindowRef.value?.findOrCreateConversation(item.value)
-  })
+  await findOrCreateConversation(item.value, currentUserId.value)
 }
 </script>
-
-<style scoped>
-/* Animacja pojawiania się powiadomienia Toast */
-.toast-enter-active,
-.toast-leave-active {
-  transition: all 0.3s ease;
-}
-.toast-enter-from,
-.toast-leave-to {
-  opacity: 0;
-  transform: translateY(20px);
-}
-</style>

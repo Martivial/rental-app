@@ -63,6 +63,12 @@
       </nav>
     </header>
 
+    <!-- Globalny pasek ostrzegawczy przy utracie połączenia z internetem -->
+    <div v-if="isOffline" class="bg-red-600 text-white px-4 py-2 text-xs font-bold flex items-center justify-center gap-2 z-30 shadow-sm">
+      <WifiOff :size="15" class="shrink-0" />
+      <span>Brak połączenia z internetem. Niektóre funkcje oraz aktualne ogłoszenia mogą być niedostępne.</span>
+    </div>
+
     <!-- Główna treść strony -->
     <div class="flex-1 flex flex-col md:flex-row overflow-hidden relative pb-16 md:pb-0">
       <main class="w-full h-[40vh] md:h-full md:flex-1 relative z-0 border-b md:border-b-0 md:border-r border-slate-200 flex flex-col">
@@ -117,10 +123,31 @@
         </div>
 
         <div class="flex-1 overflow-y-auto p-4 space-y-3 pb-24 md:pb-4 bg-slate-50/50">
+          <!-- Ładowanie -->
           <div v-if="loadingItems && (!items || items.length === 0)" class="text-center py-8 flex flex-col items-center gap-2 text-slate-400 text-sm">
             <div class="w-6 h-6 border-2 border-green-600 border-t-transparent rounded-full animate-spin"></div>
             <p>Wczytywanie ogłoszeń...</p>
           </div>
+
+          <!-- Komunikat błędu pobierania / braku internetu -->
+          <div v-else-if="fetchError" class="bg-red-50 border border-red-200 rounded-2xl p-5 text-center space-y-3 my-4">
+            <div class="w-10 h-10 bg-red-100 text-red-600 rounded-xl flex items-center justify-center mx-auto">
+              <WifiOff :size="20" />
+            </div>
+            <div class="space-y-1">
+              <h3 class="font-bold text-sm text-red-900">Problem z połączeniem</h3>
+              <p class="text-xs text-red-700 leading-relaxed">{{ fetchError }}</p>
+            </div>
+            <button 
+              @click="refreshEverything" 
+              class="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer shadow-xs"
+            >
+              <RefreshCw :size="14" />
+              <span>Spróbuj ponownie</span>
+            </button>
+          </div>
+
+          <!-- Lista ogłoszeń -->
           <template v-else>
             <div v-for="item in filteredItems" :key="item.id" @click="openItemDetails(item)" class="bg-white border border-slate-150 rounded-2xl p-4 shadow-sm hover:border-green-500/40 hover:shadow-md transition-all duration-200 cursor-pointer flex gap-3 relative group">
               <div class="w-16 h-16 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 flex-shrink-0 text-xl border border-slate-200/40 overflow-hidden">
@@ -181,12 +208,19 @@
     </nav>
 
     <!-- Modale -->
-    <ItemDetailsModal :item="selectedItem" :isLoggedIn="!!user" :distanceText="selectedItem ? formatDistance(selectedItem) : ''" @close="closeItemDetails" @trigger-login="selectedItem = null; isGuestMode = false;" @start-chat="openChatForItem" />
     <ProfileSetupModal v-if="showProfileForm && user" :userId="user.id" :userEmail="user.email || ''" :initialData="profileData" @close="showProfileForm = false" @success="showProfileForm = false; isPlacingMode = true; loadItems();" />
     <AddItemModal v-if="showModal && user && activeCoords" :coords="activeCoords" :userId="user.id" @close="showModal = false" @saved="showModal = false; activeCoords = null; loadItems();" />
     
     <ClientOnly>
-      <ChatWindow v-if="user && user.id" v-show="showChat" :userId="user.id" :initial-conversations="conversationsList" ref="chatWindowRef" @close="showChat=false" @messages-read="handleMessagesRead"/>
+      <ChatWindow 
+        v-if="user && user.id" 
+        v-show="showChat" 
+        :userId="user.id" 
+        :initial-conversations="conversationsList" 
+        @close="showChat=false" 
+        @messages-read="handleMessagesRead"
+        @conversation-created="loadConversations(user.id)"
+      />
     </ClientOnly>
   </div>
 
@@ -199,8 +233,8 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, onUnmounted } from 'vue'
-import { Hammer, User, LogOut, LogIn, Search, Filter, MessageSquare, Plus } from 'lucide-vue-next'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { Hammer, User, LogOut, LogIn, Search, Filter, MessageSquare, Plus, WifiOff, RefreshCw } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import { useItems } from '@/composables/useItems'
 import { useChat } from '@/composables/useChat'
@@ -231,6 +265,7 @@ const {
   showChat,
   totalUnread,
   loadConversations,
+  findOrCreateConversation,
   handleMessagesRead,
   initGlobalNotifications,
   cleanupChat
@@ -246,12 +281,17 @@ const activeCoords = ref(null)
 const showProfileForm = ref(false)
 const profileData = ref({ name: '', surname: '', phone: '' })
 const selectedItem = ref(null)
-const chatWindowRef = ref(null)
 const searchedLocation = ref(null)
+
+// Stany obsługi błędów sieci i połączenia z bazą danych
+const fetchError = ref('')
+const isOffline = ref(false)
 
 const categories = ['Elektronika', 'Ogród', 'Budowlane', 'AGD', 'Sport', 'Inne']
 let authSubscription
 let visibilityListener
+let onlineListener
+let offlineListener
 const isRefreshing = ref(false)
 
 const myItemsOnlyForUser = computed(() => {
@@ -267,8 +307,21 @@ function handleLocationSelected(location) {
 async function refreshEverything() {
   if (isRefreshing.value) return
   isRefreshing.value = true
+  fetchError.value = ''
+
+  // Sprawdzenie stanu połączenia z siecią przed wysłaniem zapytań
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    isOffline.value = true
+    fetchError.value = 'Brak połączenia z internetem. Sprawdź sieć Wi-Fi lub dane komórkowe i spróbuj ponownie.'
+    isRefreshing.value = false
+    return
+  }
 
   try {
+    // Bezpośrednia weryfikacja połączenia z tabelą ogłoszeń w bazie Supabase
+    const { error: pingError } = await client.from('items').select('id').limit(1)
+    if (pingError) throw pingError
+
     const { data: { session }, error } = await client.auth.getSession()
     if (error) throw error
 
@@ -288,23 +341,47 @@ async function refreshEverything() {
     initGlobalNotifications(session.user.id)
   } catch (err) {
     console.error('Błąd refreshEverything:', err)
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      isOffline.value = true
+      fetchError.value = 'Brak połączenia z internetem. Nie udało się pobrać listy ogłoszeń.'
+    } else {
+      fetchError.value = 'Nie udało się pobrać ogłoszeń z bazy danych. Spróbuj ponownie za chwilę.'
+    }
   } finally {
     isRefreshing.value = false
   }
 }
 
 onMounted(async () => {
+  if (typeof navigator !== 'undefined') {
+    isOffline.value = !navigator.onLine
+  }
+
+  onlineListener = async () => {
+    isOffline.value = false
+    await refreshEverything()
+  }
+  offlineListener = () => {
+    isOffline.value = true
+    if (!items.value || items.value.length === 0) {
+      fetchError.value = 'Brak połączenia z internetem. Sprawdź swoje połączenie sieciowe.'
+    }
+  }
+  window.addEventListener('online', onlineListener)
+  window.addEventListener('offline', offlineListener)
+
   if (route.query.category) {
     selectedCategory.value = route.query.category
   }
   if (route.query.item) {
-    await loadItems()
+    await refreshEverything()
     const found = items.value.find(i => String(i.id) === String(route.query.item))
     if (found) selectedItem.value = found
+  } else {
+    await refreshEverything()
   }
 
   initAutomaticLocation()
-  await refreshEverything()
 
   visibilityListener = async () => {
     if (document.visibilityState === 'visible') {
@@ -329,6 +406,8 @@ onMounted(async () => {
 onUnmounted(() => {
   authSubscription?.unsubscribe()
   if (visibilityListener) document.removeEventListener('visibilitychange', visibilityListener)
+  if (onlineListener) window.removeEventListener('online', onlineListener)
+  if (offlineListener) window.removeEventListener('offline', offlineListener)
   cleanupChat()
 })
 
@@ -354,6 +433,11 @@ async function getValidUserId() {
 }
 
 async function checkProfileBeforeAdding() {
+  if (isOffline.value) {
+    fetchError.value = 'Brak połączenia z internetem. Nie można teraz dodać przedmiotu.'
+    return
+  }
+
   const userId = await getValidUserId()
   if (!userId || userId === 'undefined') {
     isGuestMode.value = false
@@ -395,11 +479,9 @@ async function logout() {
   showDashboard.value = false
 }
 
-const openChatForItem = (item) => {
+const openChatForItem = async (item) => {
   showChat.value = true
-  nextTick(() => {
-    chatWindowRef.value?.findOrCreateConversation(item)
-  })
+  await findOrCreateConversation(item, user.value?.id)
 }
 
 function handleCategoryChange() {

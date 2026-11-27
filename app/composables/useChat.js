@@ -1,13 +1,17 @@
 import { ref, computed } from 'vue'
 
+// Współdzielony stan czatu między stronami a oknem ChatWindow
+const conversationsList = ref([])
+const showChat = ref(false)
+const activeChat = ref(null)
+const messages = ref([])
+const tempItem = ref(null)
+
 export function useChat() {
   const client = useSupabaseClient()
-  
-  const conversationsList = ref([])
-  const showChat = ref(false)
   let globalChannel = null
 
-  // Pobieranie konwersacji użytkownika wraz z wiadomościami i profilami
+  // 1. Pobieranie listy konwersacji użytkownika
   async function loadConversations(userId) {
     if (!userId) return
 
@@ -35,12 +39,113 @@ export function useChat() {
     }))
   }
 
-  // Łączna liczba nieprzeczytanych wiadomości (do powiadomienia w menu)
+  // 2. Otwieranie istniejącej rozmowy lub przygotowanie nowej dla danego ogłoszenia
+  async function findOrCreateConversation(item, userId) {
+    if (!item || !userId) return
+
+    const { data, error } = await client.from('conversations')
+      .select(`
+        *,
+        items(id, name, image_path),
+        p1:profiles!conversations_user1_id_fkey(name),
+        p2:profiles!conversations_user2_id_fkey(name)
+      `)
+      .eq('item_id', item.id)
+      .or(`and(user1_id.eq.${userId},user2_id.eq.${item.user_id}),and(user1_id.eq.${item.user_id},user2_id.eq.${userId})`)
+      .maybeSingle()
+
+    if (!error && data) {
+      tempItem.value = null
+      activeChat.value = {
+        ...data,
+        other_user_name: data.user1_id === userId
+          ? (data.p2?.name || 'Użytkownik')
+          : (data.p1?.name || 'Użytkownik')
+      }
+      messages.value = await fetchMessages(data.id)
+      await markMessagesAsRead(data.id, userId)
+      handleMessagesRead(data.id)
+      return data.id
+    } else {
+      tempItem.value = item
+      activeChat.value = {
+        items: item,
+        other_user_name: item.profiles?.name || 'Nowa wiadomość',
+        item_id: item.id
+      }
+      messages.value = []
+      return null
+    }
+  }
+
+  // 3. Pobieranie historii wiadomości w wybranej rozmowie
+  async function fetchMessages(conversationId) {
+    const { data, error } = await client
+      .from('messages')
+      .select('*')
+      .eq('conversation_id', conversationId)
+      .order('created_at', { ascending: true })
+
+    if (error) {
+      console.error("Błąd pobierania wiadomości:", error)
+      return []
+    }
+    return data || []
+  }
+
+  // 4. Oznaczanie wiadomości jako przeczytane
+  async function markMessagesAsRead(conversationId, userId) {
+    await client.from('messages')
+      .update({ is_read: true })
+      .eq('conversation_id', conversationId)
+      .neq('sender_id', userId)
+  }
+
+  // 5. Tworzenie konwersacji (przy pierwszej wiadomości) oraz zapis wiadomości
+  async function sendMessage({ senderId, content, messageId }) {
+    let activeConvId = activeChat.value?.id
+
+    if (tempItem.value && !activeConvId) {
+      const { data, error } = await client
+        .from('conversations')
+        .insert({
+          item_id: tempItem.value.id,
+          user1_id: senderId,
+          user2_id: tempItem.value.user_id
+        })
+        .select('id')
+        .single()
+
+      if (error) throw error
+      activeConvId = data.id
+      activeChat.value.id = activeConvId
+      tempItem.value = null
+      await loadConversations(senderId)
+    }
+
+    const { error: msgError } = await client.from('messages').insert({
+      id: messageId,
+      conversation_id: activeConvId,
+      sender_id: senderId,
+      content
+    })
+
+    if (msgError) throw msgError
+
+    return activeConvId
+  }
+
+  // 6. Reset widoku aktywnej rozmowy (powrót do listy)
+  function resetActiveChat() {
+    activeChat.value = null
+    messages.value = []
+    tempItem.value = null
+  }
+
   const totalUnread = computed(() => {
     return conversationsList.value.reduce((sum, chat) => sum + (chat.unread_count || 0), 0)
   })
 
-  // Oznaczanie wiadomości jako przeczytane
   function handleMessagesRead(conversationId) {
     const chat = conversationsList.value.find(c => c.id === conversationId)
     if (chat) {
@@ -48,7 +153,6 @@ export function useChat() {
     }
   }
 
-  // Nasłuchiwanie nowych wiadomości w czasie rzeczywistym (Supabase Realtime)
   function initGlobalNotifications(userId) {
     if (globalChannel) {
       client.removeChannel(globalChannel)
@@ -63,7 +167,7 @@ export function useChat() {
       const newMessage = payload.new
 
       if (newMessage.sender_id !== userId) {
-        const chat = conversationsList.value.find(c => c.id === newMessage.conversationId)
+        const chat = conversationsList.value.find(c => c.id === newMessage.conversation_id)
 
         if (chat) {
           chat.unread_count = (chat.unread_count || 0) + 1
@@ -74,10 +178,10 @@ export function useChat() {
     }).subscribe()
   }
 
-  // Czyszczenie kanału przy wylogowaniu
   function cleanupChat() {
     conversationsList.value = []
     showChat.value = false
+    resetActiveChat()
     if (globalChannel) {
       client.removeChannel(globalChannel)
       globalChannel = null
@@ -87,8 +191,15 @@ export function useChat() {
   return {
     conversationsList,
     showChat,
+    activeChat,
+    messages,
     totalUnread,
     loadConversations,
+    findOrCreateConversation,
+    fetchMessages,
+    markMessagesAsRead,
+    sendMessage,
+    resetActiveChat,
     handleMessagesRead,
     initGlobalNotifications,
     cleanupChat

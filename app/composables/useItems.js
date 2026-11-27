@@ -40,6 +40,27 @@ export function useItems() {
     }
   }
 
+  // Usuwanie ogłoszenia wraz ze zdjęciem ze Storage
+  async function deleteItem(item, onSuccess) {
+    if (!confirm(`Czy na pewno chcesz usunąć ogłoszenie „${item.name}”?`)) return
+
+    try {
+      if (item.image_path) {
+        await client.storage.from('items').remove([item.image_path])
+      }
+
+      const { error } = await client.from('items').delete().eq('id', item.id)
+      if (error) throw error
+
+      localMyItems.value = localMyItems.value.filter(i => i.id !== item.id)
+      items.value = items.value.filter(i => i.id !== item.id)
+
+      if (onSuccess) onSuccess()
+    } catch (err) {
+      alert('Błąd podczas usuwania ogłoszenia: ' + err.message)
+    }
+  }
+
   // Filtrowanie przedmiotów (wyszukiwarka + kategorie)
   const filteredItems = computed(() => {
     if (!items.value) return []
@@ -52,10 +73,10 @@ export function useItems() {
   })
 
   // Filtrowanie moich przedmiotów
-  const myItemsOnly = computed((userId) => {
+  function getMyItemsOnly(userId) {
     if (!items.value || !userId) return []
     return items.value.filter(item => String(item.user_id).trim() === String(userId).trim())
-  })
+  }
 
   // Formatowanie odległości od użytkownika
   function formatDistance(item) {
@@ -111,21 +132,21 @@ export function useItems() {
     }
   }
 
-async function fetchItemSingle(itemId) {
-  try {
-    const { data, error } = await client
-      .from('items')
-      .select('*, profiles (name, surname, phone)')
-      .eq('id', itemId)
-      .single()
+  async function fetchItemSingle(itemId) {
+    try {
+      const { data, error } = await client
+        .from('items')
+        .select('*, profiles (name, surname, phone)')
+        .eq('id', itemId)
+        .single()
 
-    if (error) throw error
-    return data
-  } catch (err) {
-    console.error('Błąd pobierania szczegółów ogłoszenia:', err.message)
-    return null
+      if (error) throw error
+      return data
+    } catch (err) {
+      console.error('Błąd pobierania szczegółów ogłoszenia:', err.message)
+      return null
+    }
   }
-}
 
   function getImageUrl(path) {
     const { data } = client.storage.from('items').getPublicUrl(path)
@@ -141,9 +162,10 @@ async function fetchItemSingle(itemId) {
     selectedCategory,
     addressQuery,
     filteredItems,
-    myItemsOnly,
+    getMyItemsOnly,
     loadItems,
     fetchUserItems,
+    deleteItem,
     formatDistance,
     initAutomaticLocation,
     goToMyLocation,
