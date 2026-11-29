@@ -168,7 +168,30 @@ watch(() => activeChat.value?.id, async (newId) => {
 
 const formatDate = date => {
   if (!date) return ''
-  return new Date(date).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })
+  const d = new Date(date)
+  const now = new Date()
+
+  const time = d.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })
+
+  // Sprawdzenie czy to dzisiaj
+  const isToday = d.toDateString() === now.toDateString()
+  if (isToday) return time
+
+  // Sprawdzenie czy to wczoraj
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (d.toDateString() === yesterday.toDateString()) {
+    return `Wczoraj, ${time}`
+  }
+
+  // Starsze wiadomości (dzień.miesiąc + godzina)
+  const dayMonth = d.toLocaleDateString('pl-PL', {
+    day: '2-digit',
+    month: '2-digit',
+    ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' })
+  })
+
+  return `${dayMonth}, ${time}`
 }
 
 const scrollBottom = async () => {
